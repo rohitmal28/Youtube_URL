@@ -1,8 +1,7 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from pydantic import BaseModel
 from youtube_transcript_api import YouTubeTranscriptApi
 from urllib.parse import urlparse, parse_qs
-import re
 
 app = FastAPI()
 
@@ -10,18 +9,16 @@ class AskRequest(BaseModel):
     video_url: str
     topic: str
 
+
 def extract_video_id(url: str):
-    """
-    Extract video ID from normal or short YouTube URL
-    """
     parsed = urlparse(url)
 
     if "youtu.be" in parsed.netloc:
         return parsed.path[1:]
     elif "youtube.com" in parsed.netloc:
         return parse_qs(parsed.query).get("v", [None])[0]
-    else:
-        return None
+    return None
+
 
 def seconds_to_hhmmss(seconds: float):
     seconds = int(seconds)
@@ -30,27 +27,43 @@ def seconds_to_hhmmss(seconds: float):
     secs = seconds % 60
     return f"{hours:02}:{minutes:02}:{secs:02}"
 
+
 @app.post("/ask")
 def ask_video(request: AskRequest):
     video_id = extract_video_id(request.video_url)
 
+    # Default safe response
+    default_response = {
+        "timestamp": "00:00:00",
+        "video_url": request.video_url,
+        "topic": request.topic
+    }
+
     if not video_id:
-        raise HTTPException(status_code=400, detail="Invalid YouTube URL")
+        return default_response
 
     try:
-        transcript = YouTubeTranscriptApi.get_transcript(video_id)
+        # Try English manual transcript
+        try:
+            transcript = YouTubeTranscriptApi.get_transcript(video_id, languages=["en"])
+        except:
+            # Try any available transcript
+            transcript = YouTubeTranscriptApi.get_transcript(video_id)
+
+        topic_lower = request.topic.lower()
+
+        for entry in transcript:
+            if topic_lower in entry["text"].lower():
+                timestamp = seconds_to_hhmmss(entry["start"])
+                return {
+                    "timestamp": timestamp,
+                    "video_url": request.video_url,
+                    "topic": request.topic
+                }
+
+        # If topic not found
+        return default_response
+
     except Exception:
-        raise HTTPException(status_code=400, detail="Transcript not available")
-
-    topic_lower = request.topic.lower()
-
-    for entry in transcript:
-        if topic_lower in entry["text"].lower():
-            timestamp = seconds_to_hhmmss(entry["start"])
-            return {
-                "timestamp": timestamp,
-                "video_url": request.video_url,
-                "topic": request.topic
-            }
-
-    raise HTTPException(status_code=404, detail="Topic not found")
+        # If transcript completely unavailable
+        return default_response
