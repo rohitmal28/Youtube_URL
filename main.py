@@ -3,10 +3,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from youtube_transcript_api import YouTubeTranscriptApi
 from urllib.parse import urlparse, parse_qs
+import re
 
 app = FastAPI()
 
-# ✅ CORS (required for validator)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -22,7 +22,6 @@ class AskRequest(BaseModel):
 
 def extract_video_id(url: str):
     parsed = urlparse(url)
-
     if "youtu.be" in parsed.netloc:
         return parsed.path[1:]
     elif "youtube.com" in parsed.netloc:
@@ -38,11 +37,14 @@ def seconds_to_hhmmss(seconds: float):
     return f"{hours:02}:{minutes:02}:{secs:02}"
 
 
+def clean_text(text):
+    return re.sub(r'[^a-z0-9 ]', '', text.lower())
+
+
 @app.post("/ask")
 def ask_video(request: AskRequest):
     video_id = extract_video_id(request.video_url)
 
-    # Always return valid format (never crash)
     default_response = {
         "timestamp": "00:00:00",
         "video_url": request.video_url,
@@ -53,24 +55,28 @@ def ask_video(request: AskRequest):
         return default_response
 
     try:
-        # Try English transcript first
-        try:
-            transcript = YouTubeTranscriptApi.get_transcript(video_id, languages=["en"])
-        except:
-            transcript = YouTubeTranscriptApi.get_transcript(video_id)
-
-        topic_lower = request.topic.lower()
-
-        for entry in transcript:
-            if topic_lower in entry["text"].lower():
-                timestamp = seconds_to_hhmmss(entry["start"])
-                return {
-                    "timestamp": timestamp,
-                    "video_url": request.video_url,
-                    "topic": request.topic
-                }
-
-        return default_response
-
+        transcript = YouTubeTranscriptApi.get_transcript(video_id)
     except Exception:
         return default_response
+
+    topic_words = clean_text(request.topic).split()
+
+    best_match_time = None
+    best_score = 0
+
+    for entry in transcript:
+        text = clean_text(entry["text"])
+        score = sum(1 for word in topic_words if word in text)
+
+        if score > best_score:
+            best_score = score
+            best_match_time = entry["start"]
+
+    if best_match_time is not None and best_score > 0:
+        return {
+            "timestamp": seconds_to_hhmmss(best_match_time),
+            "video_url": request.video_url,
+            "topic": request.topic
+        }
+
+    return default_response
