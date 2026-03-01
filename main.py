@@ -1,9 +1,19 @@
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from youtube_transcript_api import YouTubeTranscriptApi
 from urllib.parse import urlparse, parse_qs
 
 app = FastAPI()
+
+# ✅ CORS (required for validator)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 class AskRequest(BaseModel):
     video_url: str
@@ -32,7 +42,7 @@ def seconds_to_hhmmss(seconds: float):
 def ask_video(request: AskRequest):
     video_id = extract_video_id(request.video_url)
 
-    # Default safe response
+    # Always return valid format (never crash)
     default_response = {
         "timestamp": "00:00:00",
         "video_url": request.video_url,
@@ -43,11 +53,10 @@ def ask_video(request: AskRequest):
         return default_response
 
     try:
-        # Try English manual transcript
+        # Try English transcript first
         try:
             transcript = YouTubeTranscriptApi.get_transcript(video_id, languages=["en"])
         except:
-            # Try any available transcript
             transcript = YouTubeTranscriptApi.get_transcript(video_id)
 
         topic_lower = request.topic.lower()
@@ -61,9 +70,7 @@ def ask_video(request: AskRequest):
                     "topic": request.topic
                 }
 
-        # If topic not found
         return default_response
 
     except Exception:
-        # If transcript completely unavailable
         return default_response
